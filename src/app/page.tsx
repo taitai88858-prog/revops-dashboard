@@ -1028,7 +1028,7 @@ export default function Dashboard() {
           </div>
 
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18, margin: "18px 0" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18, margin: "18px 0", alignItems: "start" }}>
             {Object.entries(data.pipeline.breakdownSections).map(([section, rows]) => (
               <Card key={section} title={section}>
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -1051,31 +1051,30 @@ export default function Dashboard() {
                 </table>
               </Card>
             ))}
-          </div>
 
-          <Card title="9. Weighted Pipeline" sub="Stage probability weights as configured in your Pipeline tab">
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead>
-                <tr style={{ borderBottom: `1px solid ${C.bd}` }}>
-                  <Th l>Stage</Th>
-                  <Th>ARR</Th>
-                  <Th>Probability</Th>
-                  <Th>Weighted ARR</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.pipeline.stageWeights.map((row) => (
-                  <tr key={row.stage} style={{ borderBottom: `1px solid ${C.s1}` }}>
-                    <Td l bold>{row.stage}</Td>
-                    <Td mono>{fmt(row.arr)}</Td>
-                    <Td mono>{pct(row.probability)}</Td>
-                    <Td mono color={C.purp}>{fmt(row.weighted)}</Td>
+            <Card title="9. WEIGHTED PIPELINE" sub="Stage probability weights from your Pipeline tab">
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead>
+                  <tr style={{ borderBottom: `1px solid ${C.bd}` }}>
+                    <Th l>Stage</Th>
+                    <Th>ARR</Th>
+                    <Th>Prob.</Th>
+                    <Th>Weighted</Th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </Card>
-
+                </thead>
+                <tbody>
+                  {data.pipeline.stageWeights.map((row) => (
+                    <tr key={row.stage} style={{ borderBottom: `1px solid ${C.s1}` }}>
+                      <Td l bold>{row.stage}</Td>
+                      <Td mono>{fmt(row.arr)}</Td>
+                      <Td mono>{pct(row.probability)}</Td>
+                      <Td mono color={C.purp}>{fmt(row.weighted)}</Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Card>
+          </div>
         </div>
       )}
 
