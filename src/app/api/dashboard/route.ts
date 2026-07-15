@@ -20,7 +20,17 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const DEMO_MODE =
+  !process.env.GOOGLE_SHEET_ID ||
+  !process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL ||
+  (!process.env.GOOGLE_PRIVATE_KEY && !process.env.GOOGLE_PRIVATE_KEY_B64);
+
 export async function GET() {
+  if (DEMO_MODE) {
+    // No Google credentials configured — serve the bundled anonymized snapshot.
+    const demo = (await import("@/data/demo-snapshot.json")).default;
+    return NextResponse.json({ ...demo, updatedAt: new Date().toISOString() });
+  }
   try {
     const [arrRows, aeRows, pipelineRows, pipelineWowRows, query1Rows, query2Rows] =
       await Promise.all([

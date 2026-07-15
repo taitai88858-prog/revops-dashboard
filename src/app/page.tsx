@@ -17,6 +17,7 @@ type AeBreakdownRow = { name: string; quota: number | null; actual: number };
 
 type DashboardData = {
   updatedAt: string;
+  demo?: boolean;
   arr: {
     monthly: ArrPoint[];
     weekly: ArrPoint[];
@@ -484,6 +485,22 @@ export default function Dashboard() {
               Momos Forecast — Q3 FY26
             </div>
             <div style={{ fontSize: 12, color: C.t3 }}>
+              {data.demo && (
+                <span
+                  style={{
+                    background: C.ylwBg,
+                    color: C.ylw,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    padding: "2px 8px",
+                    borderRadius: 10,
+                    marginRight: 8,
+                    letterSpacing: ".04em",
+                  }}
+                >
+                  DEMO DATA
+                </span>
+              )}
               Live · updated {new Date(data.updatedAt).toLocaleTimeString()}
             </div>
           </div>
