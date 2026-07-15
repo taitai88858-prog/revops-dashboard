@@ -482,7 +482,7 @@ export default function Dashboard() {
         <div style={{ maxWidth: 1200, margin: "0 auto", padding: "16px 30px 0" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
             <div style={{ fontSize: 22, fontWeight: 700, color: C.navy }}>
-              Momos Forecast — Q3 FY26
+              {data.demo ? "Horizon Dining Group — Q3 FY26" : "Momos Forecast — Q3 FY26"}
             </div>
             <div style={{ fontSize: 12, color: C.t3 }}>
               {data.demo && (

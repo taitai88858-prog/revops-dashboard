@@ -20,6 +20,73 @@ import {
 
 const raw = JSON.parse(fs.readFileSync(path.join(__dirname, "../../raw-rows.json"), "utf-8"));
 
+// Seeded RNG for reproducible jitter
+let seed = 42;
+function rand() {
+  seed = (seed * 1103515245 + 12345) % 2147483648;
+  return seed / 2147483648;
+}
+const BASE = 0.87;
+const jm = (n: number) => Math.round(n * BASE * (0.7 + rand() * 0.6)); // money jitter 0.61x–1.13x
+const jmMild = (n: number) => Math.round(n * BASE * (0.92 + rand() * 0.16)); // mild for snapshots/quotas
+const jc = (n: number) => Math.max(0, Math.round(n * (0.6 + rand() * 0.8))); // count jitter
+
+// ---- names ----
+const nameMap: Record<string, string> = {};
+const demoNames = [
+  "Alex Carter", "Riley Morgan", "Jordan Blake", "Sam Whitfield", "Casey Nguyen",
+  "Drew Ellison", "Taylor Reed", "Quinn Harper", "Avery Stone", "Jamie Lowell",
+  "Morgan Vale", "Rowan Pierce", "Skyler Nash", "Emerson Cole", "Parker Lane",
+];
+let nameIdx = 0;
+function anonName(real: string): string {
+  if (!real || real === "Unassigned" || real === "TOTAL") return real;
+  if (!nameMap[real]) {
+    nameMap[real] = demoNames[nameIdx % demoNames.length] + (nameIdx >= demoNames.length ? ` ${Math.floor(nameIdx / demoNames.length) + 1}` : "");
+    nameIdx++;
+  }
+  return nameMap[real];
+}
+const FIRST = ["Northwind", "Bluefin", "Copperleaf", "Summit", "Harborline", "Redwood", "Lighthouse", "Ironwood", "Golden Gate", "Silverbrook", "Stonebridge", "Maple & Main", "Driftwood", "Lantern", "Wildflower"];
+const SECOND = ["Bistro", "Hospitality Group", "Kitchens", "Coffee Co", "Eatery", "Restaurant Group", "Diner Collective", "Grill", "Foods", "Provisions", "Tavern Group", "Bakehouse"];
+let dealIdx = 0;
+const dealNameMap: Record<string, string> = {};
+function anonDeal(real: string): string {
+  if (!dealNameMap[real]) {
+    const f = FIRST[dealIdx % FIRST.length];
+    const s = SECOND[Math.floor(dealIdx / FIRST.length) % SECOND.length];
+    dealNameMap[real] = `${f} ${s} #${100 + dealIdx}`;
+    dealIdx++;
+  }
+  return dealNameMap[real];
+}
+
+// ---- stage renaming ----
+const STAGE_MAP: Record<string, string> = {
+  "Expansion Lead": "Expansion Intent",
+  "Value Identified": "Discovery",
+  "Solutions Approved": "Solution Fit",
+  "Proposal": "Proposal",
+  "SQL": "Qualified",
+  "SAL": "Accepted",
+  "SQO": "Evaluating",
+  "Trial": "Pilot",
+  "Negotiation": "Negotiation",
+  "Pending Signature": "Contract Sent",
+  "Billing": "Closing",
+};
+const stage = (s: string) => STAGE_MAP[s] ?? s;
+function relabel(text: string): string {
+  // rename stage acronyms inside metric labels, longest-first to avoid partial hits
+  return text
+    .replace(/SQL\u2192close/g, "Qualified\u2192close")
+    .replace(/\(SQL\+SQO\+SAL\)/g, "(Qual+Eval+Acc)")
+    .replace(/\bSQO\b/g, "Evaluating")
+    .replace(/\bSAL\b/g, "Accepted")
+    .replace(/\bSQL\b/g, "Qualified");
+}
+
+// ---- parse ----
 const arr = parseArrTab(raw["ARR & recurring revenue"]);
 const aeAttainment = parseAeAttainmentTab(raw["AE attainment"]);
 const pipeline = parsePipelineTab(raw["Pipeline"]);
@@ -27,11 +94,90 @@ const pipelineWow = parsePipelineWowTab(raw["Pipeline - WoW"]);
 const openDeals = parseQuery1(raw["Query 1"]);
 const closedDeals = parseQuery2(raw["Query 2"]);
 
+// ---- jitter source-level data BEFORE computing aggregates (keeps everything consistent) ----
+for (const d of openDeals) {
+  d.arr = jm(d.arr);
+  d.owner = anonName(d.owner);
+  d.name = anonDeal(d.name);
+}
+for (const d of closedDeals) {
+  d.arr = jm(d.arr);
+  d.owner = anonName(d.owner);
+  d.name = anonDeal(d.name);
+}
+
+for (const list of [arr.monthly, arr.weekly]) {
+  let prev: number | null = null;
+  for (const p of list) {
+    p.newBusiness = jm(p.newBusiness);
+    p.expansion = jm(p.expansion);
+    p.renewals = jm(p.renewals);
+    p.newARR = p.newBusiness + p.expansion + p.renewals;
+    p.activeARR = jmMild(p.activeARR);
+    p.churnedARR = jm(p.churnedARR);
+    p.changePct = prev != null && prev > 0 ? (p.activeARR - prev) / prev : null;
+    prev = p.activeARR;
+  }
+}
+
+for (const r of aeAttainment.reps) {
+  r.name = anonName(r.name);
+  r.quota = jmMild(r.quota);
+  r.actual = jm(r.actual);
+  r.pctOfQuota = r.quota > 0 ? r.actual / r.quota : 0;
+}
+for (const m of aeAttainment.monthlyTeamActual) m.actual = jm(m.actual);
+
+for (const [sec, rows] of Object.entries(pipeline.metricSections)) {
+  for (const row of rows) {
+    row.metric = relabel(row.metric);
+    if (row.kind === "currency") row.value = jm(row.value);
+    else if (row.kind === "count") row.value = jc(row.value);
+  }
+}
+for (const rows of Object.values(pipeline.breakdownSections)) {
+  for (const row of rows) {
+    row.label = stage(row.label);
+    row.arr = jm(row.arr);
+    row.opps = jc(row.opps);
+  }
+}
+for (const row of pipeline.stageWeights) {
+  row.stage = stage(row.stage);
+  row.arr = jm(row.arr);
+  row.weighted = Math.round(row.arr * row.probability);
+}
+for (const row of pipeline.aeBreakdown) {
+  row.name = anonName(row.name);
+  if (row.quota != null) row.quota = jmMild(row.quota);
+  row.actual = jm(row.actual);
+}
+pipeline.filterRep = anonName(pipeline.filterRep);
+
+pipelineWow.filterRep = anonName(pipelineWow.filterRep);
+for (const w of pipelineWow.weeks) {
+  w.metric = relabel(w.metric);
+  if (w.metric.includes("($)")) w.values = w.values.map((v) => (v == null ? null : jm(v)));
+  else if (!w.metric.includes("\u0394%")) w.values = w.values.map((v) => (v == null ? null : jc(v)));
+}
+for (const key of ["newOppsMom", "newArrMom"] as const) {
+  const table = pipelineWow[key];
+  const newReps: Record<string, number[]> = {};
+  for (const [name, vals] of Object.entries(table.reps)) {
+    newReps[anonName(name)] = key === "newArrMom" ? vals.map(jm) : vals.map(jc);
+  }
+  table.reps = newReps;
+}
+
+// ---- compute aggregates from the jittered deals (internally consistent) ----
 const winRates = computeWinRates(closedDeals);
 const dealHealth = computeAgingBuckets(openDeals);
-const rankedDeals = rankOpenDeals(openDeals);
+const rankedDeals = rankOpenDeals(openDeals).map((d) => ({ ...d, stage: stage(d.stage) }));
 const trendEvents = buildTrendEvents(openDeals, closedDeals);
-const forecast = computeForecast(openDeals, winRates.rates);
+const forecastRaw = computeForecast(openDeals, winRates.rates);
+const byStageRenamed: typeof forecastRaw.byStage = {};
+for (const [k, v] of Object.entries(forecastRaw.byStage)) byStageRenamed[stage(k)] = v;
+const forecast = { ...forecastRaw, byStage: byStageRenamed };
 const winRateYtd = computeWinRateAndCycle(closedDeals, new Date().getUTCFullYear());
 const acv = computeAcvDistribution(closedDeals);
 
@@ -49,7 +195,7 @@ for (const d of openDeals) {
   }
 }
 
-let payload: any = {
+const payload = {
   updatedAt: new Date().toISOString(),
   demo: true,
   arr,
@@ -66,123 +212,6 @@ let payload: any = {
   whoDoesWhat: byOwner,
 };
 
-// ---------- ANONYMIZATION ----------
-const SCALE = 0.87;
-
-const nameMap: Record<string, string> = {};
-const demoNames = [
-  "Alex Carter", "Riley Morgan", "Jordan Blake", "Sam Whitfield", "Casey Nguyen",
-  "Drew Ellison", "Taylor Reed", "Quinn Harper", "Avery Stone", "Jamie Lowell",
-  "Morgan Vale", "Rowan Pierce", "Skyler Nash", "Emerson Cole", "Parker Lane",
-];
-let nameIdx = 0;
-function anonName(real: string): string {
-  if (!real || real === "Unassigned" || real === "TOTAL") return real;
-  if (!nameMap[real]) {
-    nameMap[real] = demoNames[nameIdx % demoNames.length] + (nameIdx >= demoNames.length ? ` ${Math.floor(nameIdx / demoNames.length) + 1}` : "");
-    nameIdx++;
-  }
-  return nameMap[real];
-}
-
-const FIRST = ["Northwind", "Bluefin", "Copperleaf", "Summit", "Harborline", "Redwood", "Lighthouse", "Ironwood", "Golden Gate", "Silverbrook", "Stonebridge", "Maple & Main", "Driftwood", "Lantern", "Wildflower"];
-const SECOND = ["Bistro", "Hospitality Group", "Kitchens", "Coffee Co", "Eatery", "Restaurant Group", "Diner Collective", "Grill", "Foods", "Provisions", "Tavern Group", "Bakehouse"];
-let dealIdx = 0;
-const dealNameMap: Record<string, string> = {};
-function anonDeal(real: string): string {
-  if (!dealNameMap[real]) {
-    const f = FIRST[dealIdx % FIRST.length];
-    const s = SECOND[Math.floor(dealIdx / FIRST.length) % SECOND.length];
-    dealNameMap[real] = `${f} ${s} #${100 + dealIdx}`;
-    dealIdx++;
-  }
-  return dealNameMap[real];
-}
-
-const money = (n: number) => Math.round(n * SCALE);
-
-// arr points
-for (const list of [payload.arr.monthly, payload.arr.weekly]) {
-  for (const p of list) {
-    p.newARR = money(p.newARR);
-    p.newBusiness = money(p.newBusiness);
-    p.expansion = money(p.expansion);
-    p.renewals = money(p.renewals);
-    p.activeARR = money(p.activeARR);
-    p.churnedARR = money(p.churnedARR);
-  }
-}
-// ae attainment
-for (const r of payload.aeAttainment.reps) {
-  r.name = anonName(r.name);
-  r.quota = money(r.quota);
-  r.actual = money(r.actual);
-}
-for (const m of payload.aeAttainment.monthlyTeamActual) m.actual = money(m.actual);
-// pipeline sections
-for (const rows of Object.values(payload.pipeline.metricSections) as any[]) {
-  for (const row of rows) {
-    if (row.kind === "currency") row.value = money(row.value);
-  }
-}
-for (const rows of Object.values(payload.pipeline.breakdownSections) as any[]) {
-  for (const row of rows) row.arr = money(row.arr);
-}
-for (const row of payload.pipeline.stageWeights) {
-  row.arr = money(row.arr);
-  row.weighted = money(row.weighted);
-}
-for (const row of payload.pipeline.aeBreakdown) {
-  row.name = anonName(row.name);
-  if (row.quota != null) row.quota = money(row.quota);
-  row.actual = money(row.actual);
-}
-payload.pipeline.filterRep = anonName(payload.pipeline.filterRep);
-// pipelineWow
-payload.pipelineWow.filterRep = anonName(payload.pipelineWow.filterRep);
-for (const w of payload.pipelineWow.weeks) {
-  if (w.metric.includes("($)")) {
-    w.values = w.values.map((v: number | null) => (v == null ? null : money(v)));
-  }
-}
-for (const key of ["newOppsMom", "newArrMom"]) {
-  const table = payload.pipelineWow[key];
-  const newReps: Record<string, number[]> = {};
-  for (const [name, vals] of Object.entries(table.reps) as [string, number[]][]) {
-    newReps[anonName(name)] = key === "newArrMom" ? vals.map(money) : vals;
-  }
-  table.reps = newReps;
-}
-// deal health, ranked deals, trend events
-for (const b of payload.dealHealth) b.arr = money(b.arr);
-for (const d of payload.rankedDeals) {
-  d.name = anonDeal(d.name);
-  d.owner = anonName(d.owner);
-  d.arr = money(d.arr);
-}
-for (const e of payload.trendEvents) {
-  e.owner = anonName(e.owner);
-  e.arr = money(e.arr);
-}
-// forecast
-payload.forecast.rawTotal = money(payload.forecast.rawTotal);
-payload.forecast.weightedTotal = money(payload.forecast.weightedTotal);
-for (const v of Object.values(payload.forecast.byStage) as any[]) {
-  v.raw = money(v.raw);
-  v.weighted = money(v.weighted);
-}
-// acv
-payload.acv.avg = money(payload.acv.avg);
-payload.acv.median = money(payload.acv.median);
-for (const b of payload.acv.buckets) b.arr = money(b.arr);
-// whoDoesWhat
-const newOwners: Record<string, any> = {};
-for (const [name, v] of Object.entries(payload.whoDoesWhat) as [string, any][]) {
-  newOwners[anonName(name)] = { ...v, openArr: money(v.openArr), staleArr: money(v.staleArr) };
-}
-payload.whoDoesWhat = newOwners;
-
 fs.mkdirSync(path.join(__dirname, "../src/data"), { recursive: true });
 fs.writeFileSync(path.join(__dirname, "../src/data/demo-snapshot.json"), JSON.stringify(payload));
-console.log("snapshot written:", Object.keys(payload).join(", "));
-console.log("names mapped:", Object.keys(nameMap).length, "deals renamed:", dealIdx);
+console.log("snapshot written. names:", Object.keys(nameMap).length, "deals:", dealIdx);
