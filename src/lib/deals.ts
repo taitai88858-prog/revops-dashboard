@@ -14,6 +14,52 @@ function sheetsSerialToDate(v: unknown): Date | null {
   return null;
 }
 
+// --- Header-based column resolution -------------------------------------------
+// The Salesforce → Coefficient export can reorder/insert columns, which silently
+// breaks fixed-index parsing (e.g. reading a date column as the deal Owner).
+// We resolve each field by matching the header cell TEXT instead, so the parser
+// self-corrects no matter where a column lands.
+
+function normHeader(v: unknown): string {
+  return String(v ?? "")
+    .toLowerCase()
+    .replace(/__c$/g, "")   // drop Salesforce custom-field suffix
+    .replace(/[^a-z0-9]/g, ""); // strip dots, spaces, underscores, etc.
+}
+
+// Build a map of normalized-header -> column index from a header row.
+function headerIndexMap(headerRow: Row): Map<string, number> {
+  const m = new Map<string, number>();
+  headerRow.forEach((cell, i) => {
+    const key = normHeader(cell);
+    if (key && !m.has(key)) m.set(key, i);
+  });
+  return m;
+}
+
+// Find the column index for a field given a list of accepted header aliases.
+// Falls back to a fixed index if provided and no header matched (defensive).
+function colIdx(
+  map: Map<string, number>,
+  aliases: string[],
+  fallback = -1
+): number {
+  for (const a of aliases) {
+    const key = normHeader(a);
+    if (map.has(key)) return map.get(key)!;
+  }
+  // partial contains-match as a last resort (e.g. "ownername" contains "owner")
+  for (const [k, idx] of map) {
+    if (aliases.some((a) => k.includes(normHeader(a)))) return idx;
+  }
+  return fallback;
+}
+
+// Cell getter that returns null for an unresolved (-1) column.
+function cell(r: Row, idx: number): unknown {
+  return idx >= 0 ? r[idx] : null;
+}
+
 export type OpenDeal = {
   id: string;
   name: string;
@@ -32,23 +78,40 @@ export type OpenDeal = {
 export function parseQuery1(rows: Row[]): OpenDeal[] {
   const headerIdx = rows.findIndex((r) => r[0] === "Id");
   if (headerIdx === -1) return [];
+  const H = headerIndexMap(rows[headerIdx]);
+
+  // Resolve each field by header text (with fixed-index fallbacks matching the
+  // canonical Query 1 layout, in case a header ever goes missing).
+  const cId = colIdx(H, ["Id"], 0);
+  const cName = colIdx(H, ["Name"], 1);
+  const cStage = colIdx(H, ["StageName", "Stage"], 2);
+  const cArr = colIdx(H, ["Annual_Contract_Value_ARR_Formula__c", "AnnualContractValueARR", "ARR"], 3);
+  const cExpQ = colIdx(H, ["Expected_Revenue_Quarter_AE__c", "ExpectedRevenueQuarterAE", "ExpectedRevenue"], 4);
+  const cClose = colIdx(H, ["CloseDate"], 5);
+  const cCreated = colIdx(H, ["CreatedDate"], 6);
+  const cSql = colIdx(H, ["Date_Reached_SQL__c", "DateReachedSQL"], -1);
+  const cChannel = colIdx(H, ["ChannelofContact__c", "ChannelofContact", "Channel"], -1);
+  const cOwner = colIdx(H, ["Owner.Name", "OwnerName", "Owner"], 7);
+  const cRecord = colIdx(H, ["RecordType.Name", "RecordTypeName", "RecordType"], 8);
+  const cLastStage = colIdx(H, ["LastStageChangeDate", "Last_Stage_Change_Date__c"], -1);
+
   const deals: OpenDeal[] = [];
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const r = rows[i];
-    if (!r[0]) continue;
+    if (!cell(r, cId)) continue;
     deals.push({
-      id: String(r[0]),
-      name: String(r[1] ?? ""),
-      stage: String(r[2] ?? ""),
-      arr: Number(r[3] ?? 0),
-      expectedRevQ: Number(r[4] ?? 0),
-      closeDate: sheetsSerialToDate(r[5]),
-      createdDate: sheetsSerialToDate(r[6]),
-      owner: String(r[7] ?? "Unassigned"),
-      recordType: String(r[8] ?? ""),
-      dateReachedSQL: sheetsSerialToDate(r[9]),
-      channel: String(r[10] ?? ""),
-      lastStageChangeDate: sheetsSerialToDate(r[11]),
+      id: String(cell(r, cId)),
+      name: String(cell(r, cName) ?? ""),
+      stage: String(cell(r, cStage) ?? ""),
+      arr: Number(cell(r, cArr) ?? 0),
+      expectedRevQ: Number(cell(r, cExpQ) ?? 0),
+      closeDate: sheetsSerialToDate(cell(r, cClose)),
+      createdDate: sheetsSerialToDate(cell(r, cCreated)),
+      owner: String(cell(r, cOwner) ?? "Unassigned"),
+      recordType: String(cell(r, cRecord) ?? ""),
+      dateReachedSQL: sheetsSerialToDate(cell(r, cSql)),
+      channel: String(cell(r, cChannel) ?? ""),
+      lastStageChangeDate: sheetsSerialToDate(cell(r, cLastStage)),
     });
   }
   return deals;
@@ -71,22 +134,37 @@ export type ClosedDeal = {
 export function parseQuery2(rows: Row[]): ClosedDeal[] {
   const headerIdx = rows.findIndex((r) => r[0] === "Id");
   if (headerIdx === -1) return [];
+  const H = headerIndexMap(rows[headerIdx]);
+
+  const cId = colIdx(H, ["Id"], 0);
+  const cName = colIdx(H, ["Name"], 1);
+  const cStage = colIdx(H, ["StageName", "Stage"], 2);
+  const cWon = colIdx(H, ["IsWon", "Won"], 3);
+  const cArr = colIdx(H, ["Annual_Contract_Value_ARR_Formula__c", "AnnualContractValueARR", "ARR"], 4);
+  const cCreated = colIdx(H, ["CreatedDate"], 5);
+  const cClose = colIdx(H, ["CloseDate"], 6);
+  const cSql = colIdx(H, ["Date_Reached_SQL__c", "DateReachedSQL"], 7);
+  const cOwner = colIdx(H, ["Owner.Name", "OwnerName", "Owner"], 8);
+  const cRecord = colIdx(H, ["RecordType.Name", "RecordTypeName", "RecordType"], 9);
+  const cLive = colIdx(H, ["ContractLiveDate", "Contract_Live_Date__c", "ContractStartDate"], 10);
+
   const deals: ClosedDeal[] = [];
   for (let i = headerIdx + 1; i < rows.length; i++) {
     const r = rows[i];
-    if (!r[0]) continue;
+    if (!cell(r, cId)) continue;
+    const wonRaw = cell(r, cWon);
     deals.push({
-      id: String(r[0]),
-      name: String(r[1] ?? ""),
-      stage: String(r[2] ?? ""),
-      isWon: r[3] === true || r[3] === "true" || r[3] === "TRUE",
-      arr: Number(r[4] ?? 0),
-      createdDate: sheetsSerialToDate(r[5]),
-      closeDate: sheetsSerialToDate(r[6]),
-      dateReachedSQL: sheetsSerialToDate(r[7]),
-      owner: String(r[8] ?? "Unassigned"),
-      recordType: String(r[9] ?? ""),
-      contractLiveDate: sheetsSerialToDate(r[10]),
+      id: String(cell(r, cId)),
+      name: String(cell(r, cName) ?? ""),
+      stage: String(cell(r, cStage) ?? ""),
+      isWon: wonRaw === true || wonRaw === "true" || wonRaw === "TRUE" || wonRaw === 1,
+      arr: Number(cell(r, cArr) ?? 0),
+      createdDate: sheetsSerialToDate(cell(r, cCreated)),
+      closeDate: sheetsSerialToDate(cell(r, cClose)),
+      dateReachedSQL: sheetsSerialToDate(cell(r, cSql)),
+      owner: String(cell(r, cOwner) ?? "Unassigned"),
+      recordType: String(cell(r, cRecord) ?? ""),
+      contractLiveDate: sheetsSerialToDate(cell(r, cLive)),
     });
   }
   return deals;
@@ -271,4 +349,339 @@ export function computeAcvDistribution(closedDeals: ClosedDeal[]) {
   const avg = sorted.length ? sorted.reduce((s, n) => s + n, 0) / sorted.length : 0;
   const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
   return { buckets, avg, median, count: sorted.length };
+}
+
+// ── Forecast tab: in-quarter per-AE potential, mirroring the original dashboard ──
+export type ForecastRow = {
+  name: string;
+  short: string;
+  am: boolean;
+  lead?: boolean;
+  openPipe: number;
+  quota: number | null;
+  closedWon: number;
+  potNB: number;
+  potExp: number;
+  potential: number;
+  variance: number | null;
+  attainP: number | null;
+};
+
+const isExpRt = (rt: string) => rt.includes("Expansion");
+const isRenewalRt = (rt: string) => rt.includes("Renewal");
+const isNBRt = (rt: string) => rt.includes("New Business");
+
+// ── Forecasting tab (data-warehouse): read the pre-computed QoQ block ──
+// Layout: after the "QoQ Progression" title row comes a header row with the
+// quarter labels (Q1 2026 … Q4 2026), each spanning a 4-col block
+// [Closed Won | Potential ARR | Quota | Vs Quota]. Open Pipeline / Pot New Biz /
+// Pot Expansion are snapshots in cols B/C/D. We read the block for `quarterKey`.
+export type ForecastingSheetRow = {
+  openPipe: number;
+  potNB: number;
+  potExp: number;
+  closedWon: number;
+  potential: number;
+};
+export function parseForecastingQoQ(
+  rows: Row[],
+  quarterKey: string
+): Record<string, ForecastingSheetRow> {
+  const out: Record<string, ForecastingSheetRow> = {};
+  const titleIdx = rows.findIndex((r) =>
+    r.some((c) => typeof c === "string" && c.includes("QoQ Progression"))
+  );
+  if (titleIdx === -1) return out;
+
+  const qHeader = rows[titleIdx + 1] ?? [];
+  const key = quarterKey.toUpperCase();
+  let qCol = -1;
+  for (let c = 0; c < qHeader.length; c++) {
+    const v = qHeader[c];
+    if (typeof v === "string" && v.toUpperCase().replace(/\s+/g, "").includes(key)) {
+      qCol = c; // Closed Won column for that quarter; Potential ARR is qCol+1
+      break;
+    }
+  }
+  if (qCol === -1) return out;
+
+  const num = (x: unknown): number => {
+    const n = Number(String(x ?? "").replace(/[^0-9.\-]/g, ""));
+    return isFinite(n) ? n : 0;
+  };
+
+  // Data rows start after the title + quarter-header + sub-header (3 rows).
+  for (let i = titleIdx + 3; i < rows.length; i++) {
+    const name = String(cell(rows[i], 0) ?? "").trim();
+    if (!name) break; // blank line ends the block
+    if (name.toUpperCase().startsWith("AE TEAM")) continue; // summary recomputed downstream
+    out[name] = {
+      openPipe: num(cell(rows[i], 1)),
+      potNB: num(cell(rows[i], 2)),
+      potExp: num(cell(rows[i], 3)),
+      closedWon: num(cell(rows[i], qCol)),
+      potential: num(cell(rows[i], qCol + 1)),
+    };
+  }
+  return out;
+}
+
+// Reads the "Weighted Pipeline by Deal Stage (All AEs)" block from the
+// Forecasting tab: Stage | Open Pipeline | Pot New Biz | Pot Expansion |
+// Potential ARR | Probability % | Weighted Open Pipeline.
+export type ForecastingStageRow = {
+  stage: string;
+  openPipe: number;
+  potNB: number;
+  potExp: number;
+  potentialARR: number;
+  probability: number;
+  weighted: number;
+};
+export function parseForecastingStages(rows: Row[]): ForecastingStageRow[] {
+  const titleIdx = rows.findIndex((r) =>
+    r.some((c) => typeof c === "string" && c.includes("Weighted Pipeline by Deal Stage"))
+  );
+  if (titleIdx === -1) return [];
+  const num = (x: unknown): number => {
+    const n = Number(String(x ?? "").replace(/[^0-9.\-]/g, ""));
+    return isFinite(n) ? n : 0;
+  };
+  const out: ForecastingStageRow[] = [];
+  // header is at titleIdx + 1; data rows follow until a blank row or "TOTAL".
+  for (let i = titleIdx + 2; i < rows.length; i++) {
+    const stage = String(cell(rows[i], 0) ?? "").trim();
+    if (!stage) break;
+    if (stage.toUpperCase() === "TOTAL") break;
+    out.push({
+      stage,
+      openPipe: num(cell(rows[i], 1)),
+      potNB: num(cell(rows[i], 2)),
+      potExp: num(cell(rows[i], 3)),
+      potentialARR: num(cell(rows[i], 4)),
+      probability: num(cell(rows[i], 5)),
+      weighted: num(cell(rows[i], 6)),
+    });
+  }
+  return out;
+}
+
+export function computeForecastTab(
+  openDeals: OpenDeal[],
+  closedDeals: ClosedDeal[],
+  roster: { name: string; short: string; quota: number | null; am: boolean; lead?: boolean }[],
+  qStartISO: string,
+  qEndISO: string,
+  currentLiveARR: number,
+  annualTarget: number,
+  rates: Record<string, number>,
+  nextQ: { label: string; startISO: string; endISO: string; quota: number },
+  sheetRows?: Record<
+    string,
+    { openPipe: number; potNB: number; potExp: number; closedWon: number; potential: number }
+  >,
+  stageRows?: ForecastingStageRow[]
+) {
+  const rosterNames = new Set(roster.map((r) => r.name));
+
+  const cwByOwner: Record<string, { nb: number; exp: number }> = {};
+  for (const d of closedDeals) {
+    if (!d.isWon || !d.closeDate) continue;
+    const iso = d.closeDate.toISOString().slice(0, 10);
+    if (iso < qStartISO || iso >= qEndISO) continue;
+    if (!rosterNames.has(d.owner)) continue;
+    if (!cwByOwner[d.owner]) cwByOwner[d.owner] = { nb: 0, exp: 0 };
+    if (isExpRt(d.recordType)) cwByOwner[d.owner].exp += d.arr;
+    else if (isNBRt(d.recordType)) cwByOwner[d.owner].nb += d.arr;
+  }
+
+  const openByOwner: Record<string, { pipe: number; potNB: number; potExp: number }> = {};
+  for (const d of openDeals) {
+    if (!rosterNames.has(d.owner)) continue;
+    if (!openByOwner[d.owner]) openByOwner[d.owner] = { pipe: 0, potNB: 0, potExp: 0 };
+    openByOwner[d.owner].pipe += d.arr;
+    if (isRenewalRt(d.recordType)) continue;
+    if (isExpRt(d.recordType)) openByOwner[d.owner].potExp += d.expectedRevQ;
+    else if (isNBRt(d.recordType)) openByOwner[d.owner].potNB += d.expectedRevQ;
+  }
+
+  const rows: ForecastRow[] = roster.map((a) => {
+    const s = sheetRows?.[a.name];
+    const cw = s ? s.closedWon : (cwByOwner[a.name]?.nb ?? 0) + (cwByOwner[a.name]?.exp ?? 0);
+    const potNB = s ? s.potNB : openByOwner[a.name]?.potNB ?? 0;
+    const potExp = s ? s.potExp : openByOwner[a.name]?.potExp ?? 0;
+    const openPipe = s ? s.openPipe : openByOwner[a.name]?.pipe ?? 0;
+    const potential = s ? s.potential : cw + potNB + potExp;
+    return {
+      name: a.name,
+      short: a.short,
+      am: a.am,
+      lead: a.lead ?? false,
+      openPipe,
+      quota: a.quota,
+      closedWon: cw,
+      potNB,
+      potExp,
+      potential,
+      variance: a.quota != null ? potential - a.quota : null,
+      attainP: a.quota ? potential / a.quota : null,
+    };
+  });
+
+  const sum = (rs: ForecastRow[]) => {
+    const s = (k: keyof ForecastRow) => rs.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+    const quota = s("quota");
+    const potential = s("potential");
+    return {
+      openPipe: s("openPipe"),
+      quota,
+      closedWon: s("closedWon"),
+      potNB: s("potNB"),
+      potExp: s("potExp"),
+      potential,
+      variance: potential - quota,
+      attainP: quota ? potential / quota : null,
+    };
+  };
+  const aeTeam = sum(rows.filter((r) => !r.am && !r.lead));
+  const totalInclAM = sum(rows.filter((r) => !r.lead));
+  const totalInclLead = sum(rows);
+
+  // ── Year-end projection: per-stage weighted contributions ──
+  const YE_WR = 0.25; // flat rate kept for the gap-coverage "pipeline needed" math
+  let rawAnnual = 0;
+  let weightedAnnualFlat = 0;
+  let weightedAnnual = 0; // per-stage weighted (drives the waterfall + projection)
+  let yeWaterfall: { stage: string; raw: number; weighted: number }[] = [];
+  if (stageRows && stageRows.length) {
+    // Single source of truth: the Forecasting tab's "Weighted Pipeline by Deal
+    // Stage" block. Potential ARR is the weighted contribution; Open Pipeline is
+    // the raw. Projection + gap follow from these, matching the sheet.
+    for (const s of stageRows) {
+      rawAnnual += s.openPipe;
+      weightedAnnual += s.potentialARR;
+      weightedAnnualFlat += s.openPipe * YE_WR;
+    }
+    yeWaterfall = stageRows
+      .filter((s) => s.potentialARR > 0)
+      .map((s) => ({ stage: s.stage, raw: s.openPipe, weighted: s.potentialARR }));
+  } else {
+    const byStageW: Record<string, { raw: number; weighted: number }> = {};
+    for (const d of openDeals) {
+      rawAnnual += d.arr;
+      weightedAnnualFlat += d.arr * YE_WR;
+      const rate = rates[d.stage] ?? 0.1;
+      const w = d.arr * rate;
+      weightedAnnual += w;
+      if (!byStageW[d.stage]) byStageW[d.stage] = { raw: 0, weighted: 0 };
+      byStageW[d.stage].raw += d.arr;
+      byStageW[d.stage].weighted += w;
+    }
+    yeWaterfall = STAGE_ORDER.filter((s) => (byStageW[s]?.raw ?? 0) > 0).map((s) => ({
+      stage: s,
+      raw: byStageW[s].raw,
+      weighted: byStageW[s].weighted,
+    }));
+  }
+  const projYE = currentLiveARR + weightedAnnual;
+  const annualGap = annualTarget - projYE;
+  // Net-new pipeline needed to cover the gap at the flat close rate.
+  const pipelineNeededForGap = annualGap > 0 && YE_WR > 0 ? annualGap / YE_WR : 0;
+
+  // ── Next quarter at a glance: open deals dated to close in the NEXT quarter ──
+  const nqByStage: Record<string, { count: number; raw: number; aeExpected: number; weighted: number }> = {};
+  let nqRaw = 0, nqWeighted = 0, nqCount = 0;
+  for (const d of openDeals) {
+    if (!rosterNames.has(d.owner)) continue;
+    if (!d.closeDate) continue;
+    const iso = d.closeDate.toISOString().slice(0, 10);
+    if (iso < nextQ.startISO || iso >= nextQ.endISO) continue;
+    const rate = rates[d.stage] ?? 0.1;
+    const w = d.arr * rate;
+    if (!nqByStage[d.stage]) nqByStage[d.stage] = { count: 0, raw: 0, aeExpected: 0, weighted: 0 };
+    nqByStage[d.stage].count += 1;
+    nqByStage[d.stage].raw += d.arr;
+    nqByStage[d.stage].aeExpected += d.expectedRevQ;
+    nqByStage[d.stage].weighted += w;
+    nqRaw += d.arr;
+    nqWeighted += w;
+    nqCount += 1;
+  }
+  const nextQuarter = {
+    label: nextQ.label,
+    startISO: nextQ.startISO,
+    quota: nextQ.quota,
+    raw: nqRaw,
+    realistic: nqWeighted,
+    count: nqCount,
+    gap: Math.max(0, nextQ.quota - nqWeighted),
+    coversPct: nextQ.quota > 0 ? nqWeighted / nextQ.quota : 0,
+    // late-stage (SQO and beyond) share of raw, for the "read it this way" line
+    lateStageRaw: STAGE_ORDER.slice(STAGE_ORDER.indexOf("SQO")).reduce((s, st) => s + (nqByStage[st]?.raw ?? 0), 0),
+    byStage: STAGE_ORDER.filter((s) => (nqByStage[s]?.count ?? 0) > 0).map((s) => ({
+      stage: s,
+      count: nqByStage[s].count,
+      raw: nqByStage[s].raw,
+      aeExpected: nqByStage[s].aeExpected,
+      survivesPct: nqByStage[s].raw > 0 ? nqByStage[s].weighted / nqByStage[s].raw : 0,
+    })),
+  };
+
+  const now = new Date();
+  const qEnd = new Date(qEndISO).getTime();
+  const daysLeft = Math.max(0, Math.ceil((qEnd - now.getTime()) / 86400000));
+  const weeksLeft = Math.max(0, Math.ceil(daysLeft / 7));
+  const teamQuota = aeTeam.quota;
+  const teamActual = aeTeam.closedWon;
+  const quotaGap = Math.max(0, teamQuota - teamActual);
+  const quotaPerWeek = weeksLeft > 0 ? quotaGap / weeksLeft : 0;
+
+  let potOpenQ = 0;
+  for (const d of openDeals) {
+    if (!rosterNames.has(d.owner)) continue;
+    if (!isNBRt(d.recordType)) continue;
+    if (d.closeDate) {
+      const iso = d.closeDate.toISOString().slice(0, 10);
+      if (iso < qStartISO || iso >= qEndISO) continue;
+    }
+    potOpenQ += d.expectedRevQ;
+  }
+  const teamActualNB = roster.filter((r) => !r.am && !r.lead).reduce((s, a) => s + (cwByOwner[a.name]?.nb ?? 0), 0);
+  const potentialLanding = teamActualNB + potOpenQ;
+
+  const decideDeals = openDeals
+    .filter((d) => rosterNames.has(d.owner))
+    .map((d) => {
+      const ref = d.lastStageChangeDate ?? d.createdDate;
+      const ageDays = ref ? Math.floor((now.getTime() - ref.getTime()) / 86400000) : null;
+      return { name: d.name, owner: d.owner, stage: d.stage, arr: d.arr, ageDays };
+    })
+    .sort((a, b) => b.arr - a.arr)
+    .slice(0, 40);
+
+  return {
+    rows,
+    aeTeam,
+    totalInclAM,
+    totalInclLead,
+    teamProjected: aeTeam.potential,
+    teamQuota,
+    teamActual,
+    projYE,
+    annualGap,
+    annualTarget,
+    currentLiveARR,
+    weightedAnnual,
+    weightedAnnualFlat,
+    rawAnnual,
+    pipelineNeededForGap,
+    yeWaterfall,
+    nextQuarter,
+    daysLeft,
+    weeksLeft,
+    quotaGap,
+    quotaPerWeek,
+    potentialLanding,
+    decideDeals,
+  };
 }
