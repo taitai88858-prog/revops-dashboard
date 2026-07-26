@@ -2,10 +2,15 @@ import { NextResponse } from "next/server";
 import { getSheetValues } from "@/lib/sheets";
 import {
   parseArrTab,
+  parseArrMomProgressionTab,
+  parseArrMomRebuildTab,
+  parseAcvMomTab,
+  parsePerLocation,
   parseAeAttainmentTab,
   parsePipelineTab,
   parsePipelineWowTab,
 } from "@/lib/parse";
+import { computeAcvInsights } from "@/lib/acvInsights";
 import {
   parseQuery1,
   parseQuery2,
@@ -14,9 +19,21 @@ import {
   rankOpenDeals,
   buildTrendEvents,
   computeForecast,
+  computeForecastTab,
+  parseForecastingQoQ,
+  parseForecastingStages,
   computeWinRateAndCycle,
   computeAcvDistribution,
 } from "@/lib/deals";
+import {
+  SALES_Q,
+  currentSalesQ,
+  AE_ROSTER,
+  ANNUAL_END_TARGET,
+  CURRENT_LIVE_ARR_FALLBACK,
+  TARGETS,
+  monthsInQuarter,
+} from "@/lib/planConfig";
 
 export const dynamic = "force-dynamic";
 
@@ -32,17 +49,33 @@ export async function GET() {
     return NextResponse.json({ ...demo, updatedAt: new Date().toISOString() });
   }
   try {
-    const [arrRows, aeRows, pipelineRows, pipelineWowRows, query1Rows, query2Rows] =
+    const [arrRows, arrMomRows, aeRows, pipelineRows, pipelineWowRows, query1Rows, query2Rows, forecastingRows, closedDealsRows, arrMomRebuildRows, acvMomRows, segmentsRows] =
       await Promise.all([
         getSheetValues("ARR & recurring revenue"),
+        // Legacy manual tab (deleted 2026-07-24; ARR_MoM_Rebuild is canonical) —
+        // tolerated here only as a fallback if it's ever restored.
+        getSheetValues("ARR MoM Progression", "A1:D400").catch(() => [] as (string | number | null)[][]),
         getSheetValues("AE attainment"),
         getSheetValues("Pipeline"),
-        getSheetValues("Pipeline - WoW"),
+        getSheetValues("Pipeline - WoW", "A1:BI400"),
         getSheetValues("Query 1", "A1:Z1000"),
         getSheetValues("Query 2", "A1:Z2000"),
+        getSheetValues("Forecasting", "A1:T45"),
+        // Daily SFDC pull (all closed deals + dimensions) — powers ACV & Deal Size.
+        // Tolerate absence so the dashboard still loads if the pull hasn't run.
+        getSheetValues("SOQL_ClosedDeals", "A1:T4000").catch(() => [] as (string | number | null)[][]),
+        getSheetValues("ARR_MoM_Rebuild", "A1:M400").catch(() => [] as (string | number | null)[][]),
+        getSheetValues("ACV_MoM", "A1:AZ20").catch(() => [] as (string | number | null)[][]),
+        getSheetValues("ARR_MoM_Segments", "A1:AB40").catch(() => [] as (string | number | null)[][]),
       ]);
 
     const arr = parseArrTab(arrRows);
+    // Command ARR chart source: the automated SFDC rebuild (Rule A). Fall back to
+    // the manual "ARR MoM Progression" tab if the rebuild hasn't been written yet.
+    const arrMomRebuild = parseArrMomRebuildTab(arrMomRebuildRows);
+    const arrMom = arrMomRebuild.length ? arrMomRebuild : parseArrMomProgressionTab(arrMomRows);
+    const acvMoM = parseAcvMomTab(acvMomRows);
+    const perLocation = parsePerLocation(segmentsRows);
     const aeAttainment = parseAeAttainmentTab(aeRows);
     const pipeline = parsePipelineTab(pipelineRows);
     const pipelineWow = parsePipelineWowTab(pipelineWowRows);
@@ -55,9 +88,71 @@ export async function GET() {
     const rankedDeals = rankOpenDeals(openDeals);
     const trendEvents = buildTrendEvents(openDeals, closedDeals);
     const forecast = computeForecast(openDeals, winRates.rates);
+
+    // Full Forecast-tab computation (in-quarter per-AE, remainder, decide board, year-end)
+    const q = currentSalesQ();
+    const qDef = SALES_Q[q];
+    const latestArr = arr.monthly[arr.monthly.length - 1]?.activeARR ?? CURRENT_LIVE_ARR_FALLBACK;
+    const roster = AE_ROSTER.map((a) => ({
+      name: a.name,
+      short: a.short,
+      quota: a.quotaQ3,
+      am: a.am,
+      lead: a.lead ?? false,
+    }));
+    // Next quarter (for the "Next quarter at a glance" section). Quota derived from
+    // the plan's New-ARR targets for that quarter's months — stays live, no hardcoding.
+    const qOrder = ["Q1", "Q2", "Q3", "Q4"];
+    const nextQKey = qOrder[(qOrder.indexOf(q) + 1) % 4];
+    const nextQDef = SALES_Q[nextQKey];
+    const nextQuota = monthsInQuarter(nextQKey).reduce((s, i) => s + TARGETS.newARR[i], 0);
+    const nextQ = {
+      label: nextQDef.label,
+      startISO: nextQDef.start,
+      endISO: nextQDef.end,
+      quota: nextQuota,
+    };
+    // Read pre-computed per-AE forecast straight from the Forecasting tab
+    // (the warehouse) for the current quarter's QoQ block; map the sheet's short
+    // names onto roster full names. This is the single source of truth for the
+    // in-quarter table (incl. Closed Won) — no recompute.
+    const qoqByShort = parseForecastingQoQ(forecastingRows, q);
+    const normKey = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+    const qoqNorm: typeof qoqByShort = {};
+    for (const [k, v] of Object.entries(qoqByShort)) qoqNorm[normKey(k)] = v;
+    const forecastSheetRows: typeof qoqByShort = {};
+    for (const a of AE_ROSTER) {
+      // Match the sheet's QoQ row by short name, full name, or first name —
+      // exact first, then whitespace/case-normalized (so "Davi" / "David
+      // Dubinski" / "David" all resolve to the same QoQ row).
+      const cands = [a.short, a.name, a.name.split(" ")[0]];
+      let s: (typeof qoqByShort)[string] | undefined;
+      for (const c of cands) {
+        const hit = qoqByShort[c] ?? qoqNorm[normKey(c)];
+        if (hit) { s = hit; break; }
+      }
+      if (s) forecastSheetRows[a.name] = s;
+    }
+    // Year-end projection uses the sheet's "Weighted Pipeline by Deal Stage"
+    // (Potential ARR) so the projection + gap match the warehouse.
+    const forecastStageRows = parseForecastingStages(forecastingRows);
+    const forecastTab = computeForecastTab(
+      openDeals,
+      closedDeals,
+      roster,
+      qDef.start,
+      qDef.end,
+      latestArr,
+      ANNUAL_END_TARGET,
+      winRates.rates,
+      nextQ,
+      forecastSheetRows,
+      forecastStageRows
+    );
     const currentYear = new Date().getUTCFullYear();
     const winRateYtd = computeWinRateAndCycle(closedDeals, currentYear);
     const acv = computeAcvDistribution(closedDeals);
+    const acvInsights = computeAcvInsights(closedDealsRows);
 
     // Who Does What — open deals grouped by owner, flagged if stale (>60d since last stage change)
     const now = new Date();
@@ -79,9 +174,28 @@ export async function GET() {
       }
     }
 
+    // ── AE attainment cards: per-owner Q3 closed-won split (NB/Exp) + coverage
+    // pipeline (open deals in SAL/SQO/SQL). Computed from raw Query 1/2 deals. ──
+    const cwSplitByOwner: Record<string, { nb: number; exp: number }> = {};
+    for (const d of closedDeals) {
+      if (!d.isWon || !d.closeDate) continue;
+      const iso = d.closeDate.toISOString().slice(0, 10);
+      if (iso < qDef.start || iso >= qDef.end) continue;
+      if (!cwSplitByOwner[d.owner]) cwSplitByOwner[d.owner] = { nb: 0, exp: 0 };
+      if (/Expansion/.test(d.recordType)) cwSplitByOwner[d.owner].exp += d.arr;
+      else if (/New Business/.test(d.recordType)) cwSplitByOwner[d.owner].nb += d.arr;
+    }
+    const COVERAGE_STAGES = new Set(["SAL", "SQO", "SQL"]);
+    const coverageByOwner: Record<string, number> = {};
+    for (const d of openDeals) {
+      if (!COVERAGE_STAGES.has(d.stage)) continue;
+      coverageByOwner[d.owner] = (coverageByOwner[d.owner] ?? 0) + d.arr;
+    }
+
     return NextResponse.json({
       updatedAt: new Date().toISOString(),
       arr,
+      arrMom,
       aeAttainment,
       pipeline,
       pipelineWow,
@@ -89,10 +203,17 @@ export async function GET() {
       rankedDeals,
       trendEvents,
       forecast,
+      forecastTab,
+      quarter: { key: q, label: qDef.label, start: qDef.start, end: qDef.end },
       winRates: { derived: winRates.derived, n: winRates.n, overall: winRates.overall },
       winRateYtd,
       acv,
+      acvInsights,
+      acvMoM,
+      perLocation,
       whoDoesWhat: byOwner,
+      cwSplitByOwner,
+      coverageByOwner,
     });
   } catch (err) {
     console.error("Dashboard data fetch failed:", err);

@@ -5,3 +5,9 @@ node_modules
 *.log
 .vercel
 .env*
+
+# Local data snapshots (sheet rollback backups)
+data-snapshots/
+
+# Local double-click launcher (machine-specific)
+*.command

@@ -14,9 +14,11 @@ import {
   rankOpenDeals,
   buildTrendEvents,
   computeForecast,
+  computeForecastTab,
   computeWinRateAndCycle,
   computeAcvDistribution,
 } from "../src/lib/deals";
+import { SALES_Q, currentSalesQ, AE_ROSTER, ANNUAL_END_TARGET, CURRENT_LIVE_ARR_FALLBACK, TARGETS, monthsInQuarter } from "../src/lib/planConfig";
 
 const raw = JSON.parse(fs.readFileSync(path.join(__dirname, "../../raw-rows.json"), "utf-8"));
 
@@ -115,6 +117,11 @@ for (const list of [arr.monthly, arr.weekly]) {
     p.newARR = p.newBusiness + p.expansion + p.renewals;
     p.activeARR = jmMild(p.activeARR);
     p.churnedARR = jm(p.churnedARR);
+    p.alfie = jmMild(p.alfie);
+    p.managedServices = jmMild(p.managedServices);
+    p.coreExisting = jmMild(p.coreExisting);
+    p.alfieTarget = jmMild(p.alfieTarget);
+    p.msTarget = jmMild(p.msTarget);
     p.changePct = prev != null && prev > 0 ? (p.activeARR - prev) / prev : null;
     prev = p.activeARR;
   }
@@ -170,7 +177,33 @@ for (const key of ["newOppsMom", "newArrMom"] as const) {
 }
 
 // ---- compute aggregates from the jittered deals (internally consistent) ----
+const q = currentSalesQ();
+const qDef = SALES_Q[q];
+const latestArr = arr.monthly[arr.monthly.length - 1]?.activeARR ?? CURRENT_LIVE_ARR_FALLBACK;
+const demoRoster = AE_ROSTER.map((a) => ({
+  name: anonName(a.name),
+  short: anonName(a.name).split(" ")[0],
+  quota: a.quotaQ3,
+  am: a.am,
+}));
 const winRates = computeWinRates(closedDeals);
+// Next quarter (for the "Next quarter at a glance" section); quota derived from the plan.
+const qOrder = ["Q1", "Q2", "Q3", "Q4"];
+const nextQKey = qOrder[(qOrder.indexOf(q) + 1) % 4];
+const nextQDef = SALES_Q[nextQKey];
+const nextQ = {
+  label: nextQDef.label,
+  startISO: nextQDef.start,
+  endISO: nextQDef.end,
+  quota: monthsInQuarter(nextQKey).reduce((s, i) => s + TARGETS.newARR[i], 0),
+};
+const forecastTab = computeForecastTab(openDeals, closedDeals, demoRoster, qDef.start, qDef.end, latestArr, ANNUAL_END_TARGET, winRates.rates, nextQ);
+// rename stages inside decide board + byStage already handled by stage() where needed
+forecastTab.decideDeals = forecastTab.decideDeals.map((d) => ({ ...d, stage: stage(d.stage), name: d.name }));
+// rename stages in the new year-end waterfall + next-quarter stage table
+forecastTab.yeWaterfall = forecastTab.yeWaterfall.map((w) => ({ ...w, stage: stage(w.stage) }));
+forecastTab.nextQuarter.byStage = forecastTab.nextQuarter.byStage.map((s) => ({ ...s, stage: stage(s.stage) }));
+
 const dealHealth = computeAgingBuckets(openDeals);
 const rankedDeals = rankOpenDeals(openDeals).map((d) => ({ ...d, stage: stage(d.stage) }));
 const trendEvents = buildTrendEvents(openDeals, closedDeals);
@@ -206,6 +239,8 @@ const payload = {
   rankedDeals,
   trendEvents,
   forecast,
+  forecastTab,
+  quarter: { key: q, label: qDef.label, start: qDef.start, end: qDef.end },
   winRates: { derived: winRates.derived, n: winRates.n, overall: winRates.overall },
   winRateYtd,
   acv,
