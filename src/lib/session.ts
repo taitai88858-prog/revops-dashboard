@@ -54,7 +54,10 @@ export async function verifySession(cookie: string | undefined, secret: string):
 
 // Auth is enforced on the production deployment (the team-facing URL) and when
 // explicitly forced (local testing). Previews/local stay open — they're behind
-// Vercel's own deployment protection instead.
+// Vercel's own deployment protection instead. Stays off everywhere, including
+// production, until AUTH_SECRET is actually configured — lets a demo deploy
+// go live without the OAuth secrets set up yet.
 export function authEnforced(): boolean {
+  if (!process.env.AUTH_SECRET) return false;
   return process.env.VERCEL_ENV === "production" || process.env.FORCE_AUTH === "1";
 }
