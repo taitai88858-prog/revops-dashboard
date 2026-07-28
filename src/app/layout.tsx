@@ -15,7 +15,7 @@ const dmMono = DM_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Momos Forecast — RevOps Dashboard",
+  title: "Vantage AI — RevOps Dashboard",
   description: "Live Q3 FY26 forecast dashboard",
 };
 

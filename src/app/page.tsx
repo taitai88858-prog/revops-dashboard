@@ -862,7 +862,7 @@ export default function Dashboard() {
         <div style={{ maxWidth: 1200, margin: "0 auto", padding: "16px 30px 0" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
             <div style={{ fontSize: 22, fontWeight: 700, color: C.navy }}>
-              {data.demo ? "Horizon Dining Group — Q3 FY26" : "Momos Forecast — Q3 FY26"}
+              {data.demo ? "Vantage AI — Q3 FY26" : "Momos Forecast — Q3 FY26"}
             </div>
             <div style={{ fontSize: 12, color: C.t3 }}>
               {data.demo && (
@@ -2533,7 +2533,8 @@ export default function Dashboard() {
         const captureHTML = () => {
           const el = document.getElementById("productArrCapture");
           if (!el) return "";
-          return `<!doctype html><html><head><meta charset="utf-8"><title>Product ARR — Momos</title></head><body style="font-family:system-ui;background:#FBF7F1;padding:20px;">${el.innerHTML}</body></html>`;
+          const brand = data.demo ? "Vantage AI" : "Momos";
+          return `<!doctype html><html><head><meta charset="utf-8"><title>Product ARR — ${brand}</title></head><body style="font-family:system-ui;background:#FBF7F1;padding:20px;">${el.innerHTML}</body></html>`;
         };
         const downloadHTML = () => {
           const blob = new Blob([captureHTML()], { type: "text/html" });
